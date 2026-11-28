@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { OAuth2Client } from "google-auth-library";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { createServer, parseFamilies, TOOL_FAMILIES } from "./server.js";
 
 /** Tool names registered on an McpServer, via the SDK's internal registry. */
@@ -55,9 +55,7 @@ describe("createServer families filtering", () => {
   });
 
   it("registers only the listed families", () => {
-    const names = registeredToolNames(
-      createServer(makeCtx(), { families: ["gmail", "calendar"] })
-    );
+    const names = registeredToolNames(createServer(makeCtx(), { families: ["gmail", "calendar"] }));
 
     expect(names.length).toBeGreaterThan(0);
     expect(names.every((n) => n.startsWith("gmail_") || n.startsWith("calendar_"))).toBe(true);
@@ -74,9 +72,7 @@ describe("createServer families filtering", () => {
 
   it("matches the default registration exactly when all families are listed", () => {
     const defaultNames = registeredToolNames(createServer(makeCtx()));
-    const allNames = registeredToolNames(
-      createServer(makeCtx(), { families: [...TOOL_FAMILIES] })
-    );
+    const allNames = registeredToolNames(createServer(makeCtx(), { families: [...TOOL_FAMILIES] }));
 
     expect(allNames).toEqual(defaultNames);
   });

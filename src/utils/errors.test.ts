@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { mapGoogleError, isInsufficientScopeError, describeMissingScopeError } from "./errors.js";
+import { McpServer } from "@modelcontextprotocol/server";
+import {
+  mapGoogleError,
+  isInsufficientScopeError,
+  describeMissingScopeError,
+  installToolErrorHandling,
+} from "./errors.js";
 
 describe("mapGoogleError", () => {
   it("formats a standard Google API error with HTTP status and message", () => {
@@ -178,5 +184,21 @@ describe("describeMissingScopeError", () => {
   it("falls back to a generic account placeholder when no slug is available", () => {
     const message = describeMissingScopeError("https://www.googleapis.com/auth/gmail.settings.basic");
     expect(message).toContain("bootstrap/lib/add-google-account.sh <account email>");
+  });
+});
+
+describe("installToolErrorHandling", () => {
+  // Guards the SDK v2 rename: the patch must hook the method tools are actually registered with.
+  it("wraps handlers passed to registerTool so thrown errors become isError results", async () => {
+    const server = new McpServer({ name: "t", version: "0" });
+    let registered: ((...args: unknown[]) => Promise<unknown>) | undefined;
+    server.registerTool = ((_name: string, _config: unknown, cb: typeof registered) => {
+      registered = cb;
+    }) as never;
+    installToolErrorHandling(server);
+    server.registerTool("t", {}, async () => {
+      throw new Error("boom");
+    });
+    await expect(registered!()).resolves.toMatchObject({ isError: true });
   });
 });
