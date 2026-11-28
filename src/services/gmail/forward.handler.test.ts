@@ -35,7 +35,7 @@ const original = {
 
 function forwardHandler() {
   const handlers = new Map<string, (params: unknown) => Promise<unknown>>();
-  const server = { tool: (name: string, ...rest: unknown[]) => handlers.set(name, rest[rest.length - 1] as never) };
+  const server = { registerTool: (name: string, ...rest: unknown[]) => handlers.set(name, rest[rest.length - 1] as never) };
   registerGmailTools(server as never, { auth: {} } as never);
   return handlers.get("gmail_forward_email")!;
 }

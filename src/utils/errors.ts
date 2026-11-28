@@ -1,6 +1,5 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { McpError } from "@modelcontextprotocol/sdk/types.js";
+import { ProtocolError } from "@modelcontextprotocol/server";
+import type { McpServer, CallToolResult } from "@modelcontextprotocol/server";
 
 /** Shape of the pieces of a GaxiosError we read. Duck-typed so tests don't need a real GaxiosError. */
 interface GaxiosLikeError {
@@ -97,7 +96,8 @@ export function isInsufficientScopeError(error: unknown): boolean {
   const err = error as GaxiosLikeError & Error;
   if (err.response?.status !== 403) return false;
   const apiError = err.response?.data?.error;
-  const message = (typeof apiError === "string" ? apiError : apiError?.message) ?? err.message ?? "";
+  const message =
+    (typeof apiError === "string" ? apiError : apiError?.message) ?? err.message ?? "";
   return INSUFFICIENT_SCOPE_PATTERN.test(message);
 }
 
@@ -127,12 +127,15 @@ type AnyToolCallback = (...args: any[]) => any;
  * particular) is caught and turned into a readable MCP error result instead
  * of an unhandled rejection or a raw stack trace.
  */
-export function wrapTool<T extends AnyToolCallback>(handler: T, opts: MapGoogleErrorOptions = {}): T {
+export function wrapTool<T extends AnyToolCallback>(
+  handler: T,
+  opts: MapGoogleErrorOptions = {}
+): T {
   const wrapped = async (...args: Parameters<T>): Promise<CallToolResult> => {
     try {
       return await handler(...args);
     } catch (error) {
-      if (error instanceof McpError) throw error;
+      if (error instanceof ProtocolError) throw error;
       return errorResult(mapGoogleError(error, opts));
     }
   };
@@ -140,16 +143,19 @@ export function wrapTool<T extends AnyToolCallback>(handler: T, opts: MapGoogleE
 }
 
 /**
- * Single choke point: patches `server.tool` so every tool registered from
+ * Single choke point: patches `server.registerTool` so every tool registered from
  * here on (across all services) has its handler wrapped with `wrapTool`,
  * without needing to touch each of the individual tool registrations.
  */
-export function installToolErrorHandling(server: McpServer, opts: MapGoogleErrorOptions = {}): void {
+export function installToolErrorHandling(
+  server: McpServer,
+  opts: MapGoogleErrorOptions = {}
+): void {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const original = server.tool.bind(server) as (...args: any[]) => unknown;
-  // `tool` has many overloads but the callback is always the last argument.
+  const original = server.registerTool.bind(server) as (...args: any[]) => unknown;
+  // `registerTool(name, config, cb)`: the callback is always the last argument.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (server as any).tool = (...args: any[]) => {
+  (server as any).registerTool = (...args: any[]) => {
     const lastIndex = args.length - 1;
     if (typeof args[lastIndex] === "function") {
       args[lastIndex] = wrapTool(args[lastIndex], opts);
