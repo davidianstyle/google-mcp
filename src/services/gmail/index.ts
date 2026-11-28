@@ -398,7 +398,11 @@ export function registerGmailTools(server: McpServer, ctx: ServiceContext): void
       inputSchema: z.object({
         to: z.array(z.string()).describe("Recipient email addresses"),
         subject: z.string().describe("Email subject"),
-        body: z.string().describe("Email body (plain text)"),
+        body: z
+          .string()
+          .describe(
+            'Email body (plain text). IMPORTANT: do NOT hard-wrap lines — write each paragraph as one long line; separate paragraphs with a blank line. Lines starting with "- " become bullets and "1. " become numbered items. An HTML part is generated automatically so Gmail keeps paragraphs flowing; only pass htmlBody if you need custom markup.'
+          ),
         htmlBody: z.string().optional().describe("HTML version of the email body"),
         cc: z.array(z.string()).optional().describe("CC recipients"),
         bcc: z.array(z.string()).optional().describe("BCC recipients"),
@@ -411,7 +415,10 @@ export function registerGmailTools(server: McpServer, ctx: ServiceContext): void
         mimeType: z
           .enum(["text/plain", "text/html", "multipart/alternative"])
           .optional()
-          .default("text/plain"),
+          .default("multipart/alternative")
+          .describe(
+            "Defaults to multipart/alternative (plain text + auto-generated HTML). text/plain forces a text-only message, which Gmail hard-wraps at ~70 columns when the draft is opened."
+          ),
         threadId: z.string().optional().describe("Thread ID to reply to"),
         inReplyTo: z
           .string()
@@ -474,7 +481,11 @@ export function registerGmailTools(server: McpServer, ctx: ServiceContext): void
       inputSchema: z.object({
         to: z.array(z.string()).describe("Recipient email addresses"),
         subject: z.string().describe("Email subject"),
-        body: z.string().describe("Email body"),
+        body: z
+          .string()
+          .describe(
+            'Email body (plain text). IMPORTANT: do NOT hard-wrap lines — write each paragraph as one long line; separate paragraphs with a blank line. Lines starting with "- " become bullets and "1. " become numbered items. An HTML part is generated automatically so Gmail keeps paragraphs flowing; only pass htmlBody if you need custom markup.'
+          ),
         htmlBody: z.string().optional().describe("HTML version of the email body"),
         cc: z.array(z.string()).optional().describe("CC recipients"),
         bcc: z.array(z.string()).optional().describe("BCC recipients"),
@@ -487,7 +498,10 @@ export function registerGmailTools(server: McpServer, ctx: ServiceContext): void
         mimeType: z
           .enum(["text/plain", "text/html", "multipart/alternative"])
           .optional()
-          .default("text/plain"),
+          .default("multipart/alternative")
+          .describe(
+            "Defaults to multipart/alternative (plain text + auto-generated HTML). text/plain forces a text-only message, which Gmail hard-wraps at ~70 columns when the draft is opened."
+          ),
         threadId: z.string().optional().describe("Thread ID to reply to"),
         inReplyTo: z
           .string()
@@ -524,7 +538,11 @@ export function registerGmailTools(server: McpServer, ctx: ServiceContext): void
         messageId: z
           .string()
           .describe("Gmail API id of the message being replied to (e.g. from gmail_search_emails)"),
-        body: z.string().describe("Reply body (plain text)"),
+        body: z
+          .string()
+          .describe(
+            'Reply body (plain text). IMPORTANT: do NOT hard-wrap lines — write each paragraph as one long line; separate paragraphs with a blank line. Lines starting with "- " become bullets and "1. " become numbered items. An HTML part is generated automatically so Gmail keeps paragraphs flowing; only pass htmlBody if you need custom markup.'
+          ),
         htmlBody: z.string().optional().describe("HTML version of the reply body"),
         from: z
           .string()
@@ -535,7 +553,10 @@ export function registerGmailTools(server: McpServer, ctx: ServiceContext): void
         mimeType: z
           .enum(["text/plain", "text/html", "multipart/alternative"])
           .optional()
-          .default("text/plain"),
+          .default("multipart/alternative")
+          .describe(
+            "Defaults to multipart/alternative (plain text + auto-generated HTML). text/plain forces a text-only message, which Gmail hard-wraps at ~70 columns when the draft is opened."
+          ),
         replyAll: z
           .boolean()
           .optional()
