@@ -79,15 +79,28 @@ void _exhaustive;
 
 afterEach(() => { vi.restoreAllMocks(); });
 
+type CapturedTool = {
+  inputSchema: z.ZodObject<z.ZodRawShape>;
+  handler: (opts: Record<string, unknown>) => Promise<unknown>;
+};
+// Registers the calendar tools against a stub server and returns them by name.
+const captureTools = () => {
+  const tools = new Map<string, CapturedTool>();
+  const server = {
+    registerTool: (name: string, config: Pick<CapturedTool, "inputSchema">, handler: CapturedTool["handler"]) => {
+      tools.set(name, { inputSchema: config.inputSchema, handler });
+    },
+  };
+  registerCalendarTools(server as never, { auth: {} as never });
+  return tools;
+};
+
 describe("calendar attendee schema (create/update)", () => {
-  type Handler = (opts: Record<string, unknown>) => Promise<unknown>;
   const setup = async () => {
     const patch = vi.fn().mockResolvedValue({ data: { id: "evt1" } });
     const get = vi.fn().mockResolvedValue({ data: { attendees: [] } });
     vi.spyOn(google, "calendar").mockReturnValue({ events: { patch, get } } as never);
-    const tools = new Map<string, { shape: z.ZodRawShape; handler: Handler }>();
-    const server = { tool: (name: string, _d: string, shape: z.ZodRawShape, handler: Handler) => { tools.set(name, { shape, handler }); } };
-    registerCalendarTools(server as never, { auth: {} as never });
+    const tools = captureTools();
     return { patch, get, tools };
   };
 
@@ -107,7 +120,7 @@ describe("calendar attendee schema (create/update)", () => {
   it("update_event accepts get_event-shaped attendees and forwards only organizer-controlled fields", async () => {
     const { patch, tools } = await setup();
     const t = tools.get("calendar_update_event")!;
-    const parsed = z.object(t.shape).parse({ calendarId: "primary", eventId: "evt1", attendees: readAttendees });
+    const parsed = t.inputSchema.parse({ calendarId: "primary", eventId: "evt1", attendees: readAttendees });
     await t.handler(parsed);
     expect(patch.mock.calls[0][0].requestBody.attendees).toEqual(forwarded);
   });
@@ -115,7 +128,7 @@ describe("calendar attendee schema (create/update)", () => {
   it("update_event accepts optional on an attendee", async () => {
     const { patch, tools } = await setup();
     const t = tools.get("calendar_update_event")!;
-    const parsed = z.object(t.shape).parse({ calendarId: "primary", eventId: "evt1", attendees: [{ email: "b@example.com", optional: true }] });
+    const parsed = t.inputSchema.parse({ calendarId: "primary", eventId: "evt1", attendees: [{ email: "b@example.com", optional: true }] });
     await t.handler(parsed);
     expect(patch.mock.calls[0][0].requestBody.attendees).toEqual([{ email: "b@example.com", optional: true }]);
   });
@@ -123,7 +136,7 @@ describe("calendar attendee schema (create/update)", () => {
   it("create_event and update_event use one identical attendee schema covering every EventAttendee key", async () => {
     const { tools } = await setup();
     const elementOf = (name: string) => {
-      const field = tools.get(name)!.shape.attendees as z.ZodOptional<z.ZodArray<z.ZodObject<z.ZodRawShape>>>;
+      const field = tools.get(name)!.inputSchema.shape.attendees as z.ZodOptional<z.ZodArray<z.ZodObject<z.ZodRawShape>>>;
       return field.unwrap().element;
     };
     const c = elementOf("calendar_create_event");
@@ -140,10 +153,9 @@ describe("calendar_create_event attendee forwarding", () => {
   it("forwards only organizer-controlled attendee fields", async () => {
     const insert = vi.fn().mockResolvedValue({ data: { id: "evt1" } });
     vi.spyOn(google, "calendar").mockReturnValue({ events: { insert }, calendars: { get: vi.fn().mockResolvedValue({ data: { timeZone: "UTC" } }) } } as never);
-    const tools = new Map<string, { shape: z.ZodRawShape; handler: (o: Record<string, unknown>) => Promise<unknown> }>();
-    registerCalendarTools({ tool: (n: string, _d: string, shape: z.ZodRawShape, handler: never) => { tools.set(n, { shape, handler }); } } as never, { auth: {} as never });
+    const tools = captureTools();
     const t = tools.get("calendar_create_event")!;
-    const parsed = z.object(t.shape).parse({
+    const parsed = t.inputSchema.parse({
       calendarId: "primary", summary: "x", start: "2026-07-06T10:00:00Z", end: "2026-07-06T11:00:00Z",
       attendees: [{ email: "b@example.com", optional: true, responseStatus: "accepted", comment: "c", self: true }],
     });
@@ -153,15 +165,13 @@ describe("calendar_create_event attendee forwarding", () => {
 });
 
 describe("calendar_update_event RSVP preservation", () => {
-  type Handler = (opts: Record<string, unknown>) => Promise<unknown>;
   const run = async (liveData: unknown, input: Record<string, unknown>) => {
     const patch = vi.fn().mockResolvedValue({ data: { id: "evt1" } });
     const get = vi.fn().mockResolvedValue({ data: liveData });
     vi.spyOn(google, "calendar").mockReturnValue({ events: { patch, get } } as never);
-    const tools = new Map<string, { shape: z.ZodRawShape; handler: Handler }>();
-    registerCalendarTools({ tool: (n: string, _d: string, shape: z.ZodRawShape, handler: Handler) => { tools.set(n, { shape, handler }); } } as never, { auth: {} as never });
+    const tools = captureTools();
     const t = tools.get("calendar_update_event")!;
-    await t.handler(z.object(t.shape).parse({ calendarId: "primary", eventId: "evt1", ...input }));
+    await t.handler(t.inputSchema.parse({ calendarId: "primary", eventId: "evt1", ...input }));
     return { patch, get };
   };
 
