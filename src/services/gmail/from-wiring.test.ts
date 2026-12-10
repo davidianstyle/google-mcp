@@ -17,7 +17,7 @@ import { decodeBase64UrlToBuffer } from "../../utils/email.js";
 type Handler = (opts: Record<string, unknown>) => Promise<unknown>;
 const handlers = new Map<string, Handler>();
 const fakeServer = {
-  tool: (name: string, _d: string, _s: unknown, h: Handler) => void handlers.set(name, h),
+  registerTool: (name: string, _config: unknown, h: Handler) => void handlers.set(name, h),
 };
 registerGmailTools(fakeServer as never, { auth: {} as never });
 

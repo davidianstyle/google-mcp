@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { program } from "commander";
 import { google } from "googleapis";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { loadAuth, loadEnvTokenAuth } from "./auth.js";
 import { resolveAuthMode, type AuthMode } from "./cli.js";
 import { createServer, parseFamilies, ToolFamily } from "./server.js";
@@ -88,6 +88,5 @@ const auth =
   authMode.mode === "env-token"
     ? loadEnvTokenAuth(authMode.envVar)
     : loadAuth(authMode.slug, authMode.tokenDir);
-const server = createServer({ auth, accountSlug: authMode.slug }, { families });
-const transport = new StdioServerTransport();
-await server.connect(transport);
+// serveStdio picks the protocol era (2026-07-28 or 2025-*) from the client's opening message.
+serveStdio(() => createServer({ auth, accountSlug: authMode.slug }, { families }));

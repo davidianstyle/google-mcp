@@ -1,4 +1,4 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { RegisterTools, ServiceContext } from "./types.js";
 import { assertToolsStrict, installToolErrorHandling } from "./utils/errors.js";
 import { registerGmailTools } from "./services/gmail/index.js";
@@ -70,7 +70,7 @@ export function createServer(ctx: ServiceContext, opts: CreateServerOptions = {}
     version: "0.1.0",
   });
 
-  // Choke point: every server.tool(...) call made by the register*Tools
+  // Choke point: every server.registerTool(...) call made by the register*Tools
   // functions below gets its handler wrapped with Google API error mapping
   // and its input schema made strict (unknown parameters are rejected instead
   // of silently dropped), without editing each individual tool registration.

@@ -102,7 +102,10 @@ function cloneWith(schema: AnySchema, patch: Record<string, unknown>): AnySchema
   // and a spread would freeze them into a single value.
   const def = Object.defineProperties(
     {},
-    { ...Object.getOwnPropertyDescriptors(schema._zod.def), ...Object.getOwnPropertyDescriptors(patch) }
+    {
+      ...Object.getOwnPropertyDescriptors(schema._zod.def),
+      ...Object.getOwnPropertyDescriptors(patch),
+    }
   );
   // `{ parent: schema }` makes the clone inherit registry metadata (.describe()).
   return schema.clone(def, { parent: schema });
@@ -117,7 +120,11 @@ function cloneWith(schema: AnySchema, patch: Record<string, unknown>): AnySchema
  * it is not consulted for unknown keys. Every other issue falls through to the
  * node's own error map (if any), then zod's.
  */
-function unknownKeyError(validKeys: string[], previous: AnySchema, authoredStrict: boolean): AnySchema {
+function unknownKeyError(
+  validKeys: string[],
+  previous: AnySchema,
+  authoredStrict: boolean
+): AnySchema {
   return (issue: AnySchema) => {
     if (issue.code === "unrecognized_keys") {
       const own = authoredStrict ? previous?.(issue) : undefined;
@@ -236,7 +243,11 @@ function walk(
 
 /** True for an object schema with no properties and no catchall (a no-arg tool). */
 export function isZeroParamObject(def: AnySchema): boolean {
-  return def?.type === "object" && def.catchall === undefined && Object.keys(def.shape ?? {}).length === 0;
+  return (
+    def?.type === "object" &&
+    def.catchall === undefined &&
+    Object.keys(def.shape ?? {}).length === 0
+  );
 }
 
 /**
@@ -265,4 +276,25 @@ export function strictifyRegisteredSchema(
   }
   if (isZeroParamObject(def)) return inputSchema; // no-arg tool: stay lenient
   return deepStrict(inputSchema, stats, toolName);
+}
+
+/**
+ * Strict version of a `registerTool` `config.inputSchema`, which the SDK
+ * accepts either as a schema (`z.object(...)`) or as a raw zod shape
+ * (`{ field: z.string() }`) that it wraps in `z.object`. A raw shape is wrapped
+ * the same way here, so both forms reach `strictifyRegisteredSchema` as the
+ * object schema the SDK would have validated against.
+ */
+export function strictifyInputSchema(
+  toolName: string,
+  inputSchema: AnySchema,
+  stats: StrictifyStats
+): AnySchema {
+  const isRawShape =
+    typeof inputSchema === "object" && inputSchema !== null && !("~standard" in inputSchema);
+  return strictifyRegisteredSchema(
+    toolName,
+    isRawShape ? z.object(inputSchema) : inputSchema,
+    stats
+  );
 }
