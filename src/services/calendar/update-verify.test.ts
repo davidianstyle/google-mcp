@@ -13,10 +13,15 @@ async function update(input: Record<string, unknown>, patched: calendar_v3.Schem
   const patch = vi.fn().mockResolvedValue({ data: patched });
   const get = vi.fn().mockResolvedValue({ data: live });
   vi.spyOn(google, "calendar").mockReturnValue({ events: { patch, get } } as never);
-  const tools = new Map<string, { shape: z.ZodRawShape; handler: Handler }>();
-  registerCalendarTools({ tool: (n: string, _d: string, shape: z.ZodRawShape, handler: Handler) => { tools.set(n, { shape, handler }); } } as never, { auth: {} as never });
+  const tools = new Map<string, { inputSchema: z.ZodObject<z.ZodRawShape>; handler: Handler }>();
+  const server = {
+    registerTool: (n: string, config: { inputSchema: z.ZodObject<z.ZodRawShape> }, handler: Handler) => {
+      tools.set(n, { inputSchema: config.inputSchema, handler });
+    },
+  };
+  registerCalendarTools(server as never, { auth: {} as never });
   const t = tools.get("calendar_update_event")!;
-  const result = await t.handler(z.object(t.shape).parse({ calendarId: "primary", eventId: "evt1", ...input }));
+  const result = await t.handler(t.inputSchema.parse({ calendarId: "primary", eventId: "evt1", ...input }));
   return { result, patch, text: result.content[0].text };
 }
 
@@ -292,7 +297,12 @@ describe("calendar_update_event verification edge cases", () => {
 
   it("the tool description names every checked, unchecked and shared field", async () => {
     let description = "";
-    registerCalendarTools({ tool: (n: string, d: string) => { if (n === "calendar_update_event") description = d; } } as never, { auth: {} as never });
+    const server = {
+      registerTool: (n: string, config: { description: string }) => {
+        if (n === "calendar_update_event") description = config.description;
+      },
+    };
+    registerCalendarTools(server as never, { auth: {} as never });
     for (const f of ["start, end, summary, location, colorId, visibility, transparency, guestsCanModify, guestsCanInviteOthers, guestsCanSeeOtherGuests",
       "attendees, reminders, recurrence, description", "start, end, summary, location, description, recurrence"]) {
       expect(description).toContain(f);
