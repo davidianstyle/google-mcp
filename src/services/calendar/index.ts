@@ -85,6 +85,34 @@ export function toWritableAttendees(
   });
 }
 
+// Event types Google restricts to the calendar owner alone; never add attendees.
+const SELF_ONLY_EVENT_TYPES = new Set(["outOfOffice", "workingLocation", "focusTime"]);
+
+// Google makes the creating account the organizer but does not list it as a
+// guest, so it gets no RSVP and other guests don't see it. Ensure the account
+// is an accepted attendee (matched case-insensitively, never duplicated).
+// An empty or absent list is returned unchanged.
+export function withSelfAttendee(
+  attendees: calendar_v3.Schema$EventAttendee[] | undefined,
+  selfEmail: string
+): calendar_v3.Schema$EventAttendee[] | undefined {
+  if (!attendees?.length) return attendees;
+  const self = selfEmail.toLowerCase();
+  const i = attendees.findIndex((a) => a.email?.toLowerCase() === self);
+  if (i >= 0) {
+    return attendees.map((a, j) => (j === i ? { ...a, responseStatus: "accepted" } : a));
+  }
+  return [{ email: selfEmail, responseStatus: "accepted" }, ...attendees];
+}
+
+const includeSelfSchema = z
+  .boolean()
+  .optional()
+  .default(true)
+  .describe(
+    "Add the authenticated account as an accepted attendee whenever the event has attendees (default true). Set false only when creating a meeting on someone else's behalf."
+  );
+
 const remindersSchema = z.object({
   useDefault: z.boolean(),
   overrides: z
@@ -387,6 +415,28 @@ const ALL_DAY_END_NOTE =
 export function registerCalendarTools(server: McpServer, ctx: ServiceContext): void {
   const api = google.calendar({ version: "v3", auth: ctx.auth });
 
+  // The authenticated account's address, read from its primary calendar entry
+  // (whose id is the account email). Cached per server instance; a failed
+  // lookup is not cached, and it fails the create rather than silently
+  // creating the event without the account.
+  let ownEmail: Promise<string> | undefined;
+  const requireOwnEmail = (): Promise<string> => {
+    ownEmail ??= api.calendarList
+      .get({ calendarId: "primary", fields: "id" })
+      .then((res) => {
+        const id = res.data.id;
+        if (!id || !id.includes("@")) throw new Error(`primary calendar id is ${JSON.stringify(id)}`);
+        return id;
+      })
+      .catch((err: unknown) => {
+        ownEmail = undefined;
+        throw new Error(
+          `Cannot add you as an attendee: failed to look up the authenticated account's email (${mapGoogleError(err)}). No event was created. Pass includeSelf: false to create it without you.`
+        );
+      });
+    return ownEmail;
+  };
+
   server.registerTool(
     "calendar_list_events",
     {
@@ -511,10 +561,19 @@ export function registerCalendarTools(server: McpServer, ctx: ServiceContext): v
         focusTimeProperties: focusTimePropertiesSchema
           .optional()
           .describe("Only with eventType=focusTime."),
+        includeSelf: includeSelfSchema,
       }),
     },
     async (opts) => {
       const cal = api;
+      let attendees = toWritableAttendees(opts.attendees);
+      if (
+        opts.includeSelf &&
+        attendees?.length &&
+        !SELF_ONLY_EVENT_TYPES.has(opts.eventType ?? "default")
+      ) {
+        attendees = withSelfAttendee(attendees, await requireOwnEmail());
+      }
       const isAllDay = !opts.start.includes("T");
       let timeZone = opts.timeZone;
       if (
@@ -538,7 +597,7 @@ export function registerCalendarTools(server: McpServer, ctx: ServiceContext): v
           location: opts.location,
           start: startField,
           end: endField,
-          attendees: toWritableAttendees(opts.attendees),
+          attendees,
           recurrence: opts.recurrence,
           conferenceData: opts.conferenceData as unknown as undefined,
           reminders: opts.reminders,
@@ -576,10 +635,14 @@ export function registerCalendarTools(server: McpServer, ctx: ServiceContext): v
             timeZone: z.string().optional(),
           })
         ),
+        includeSelf: includeSelfSchema,
       }),
     },
-    async ({ calendarId, events }) => {
+    async ({ calendarId, events, includeSelf }) => {
       const cal = api;
+      // Resolved before any insert so a failed lookup creates nothing.
+      const selfEmail =
+        includeSelf && events.some((e) => e.attendees?.length) ? await requireOwnEmail() : undefined;
       const settled = await Promise.allSettled(
         events.map(async (evt) => {
           const isAllDay = !evt.start.includes("T");
@@ -593,7 +656,7 @@ export function registerCalendarTools(server: McpServer, ctx: ServiceContext): v
                 ? { date: evt.start }
                 : { dateTime: evt.start, timeZone: evt.timeZone },
               end: isAllDay ? { date: evt.end } : { dateTime: evt.end, timeZone: evt.timeZone },
-              attendees: evt.attendees,
+              attendees: selfEmail ? withSelfAttendee(evt.attendees, selfEmail) : evt.attendees,
             },
           });
           return { id: res.data.id, summary: res.data.summary, htmlLink: res.data.htmlLink };
