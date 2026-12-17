@@ -88,8 +88,8 @@ export function toWritableAttendees(
 // Event types Google restricts to the calendar owner alone; never add attendees.
 const SELF_ONLY_EVENT_TYPES = new Set(["outOfOffice", "workingLocation", "focusTime"]);
 
-// Google makes the creating account the organizer but does not list it as a
-// guest, so it gets no RSVP and other guests don't see it. Ensure the account
+// Google does not list the creating account as a guest (whether it or a shared
+// calendar is the organizer), so it gets no RSVP and other guests don't see it. Ensure the account
 // is an accepted attendee (matched case-insensitively, never duplicated).
 // An empty or absent list is returned unchanged.
 export function withSelfAttendee(
