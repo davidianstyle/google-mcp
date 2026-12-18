@@ -298,6 +298,11 @@ describe("htmlToText", () => {
     expect(htmlToText(`<p>hi</p>${`</i ${names999}>`.repeat(5)}`)).toBe("hi");
   });
 
+  // Each input must drive the parser all the way to MAX_PARSE_WORK, a fixed
+  // constant, three times over (htmlToText, bestBodyText, htmlToOutgoingText),
+  // so this case costs about a second locally and over 5s on a GitHub runner,
+  // past vitest's default timeout. The inputs stay well past the budget so
+  // the test keeps proving the limit if MAX_PARSE_WORK is raised.
   it("does not render HTML whose tree construction would exceed the work budget", () => {
     // Each of these is quadratic (or deep-stack linear) in tree construction.
     expectNotShown("<table>" + "x<img>".repeat(200_000)); // foster parenting, text and elements
@@ -307,7 +312,7 @@ describe("htmlToText", () => {
     expectNotShown("<span>".repeat(508) + "<i></i>".repeat(40_000)); // siblings at depth 508
     expectNotShown("<span>".repeat(508) + "</x>".repeat(40_000)); // stray end tags scanning a deep stack
     expectNotShown("x".repeat(6_000_000)); // input far larger than real mail
-  });
+  }, 20_000);
 
   it("renders repeated html and body tags without merging their attributes", () => {
     const html = Array.from({ length: 50_000 }, (_, i) => `<body a${i}>`).join("") + "<p>Hello</p>";
