@@ -89,4 +89,18 @@ const auth =
     ? loadEnvTokenAuth(authMode.envVar)
     : loadAuth(authMode.slug, authMode.tokenDir);
 // serveStdio picks the protocol era (2026-07-28 or 2025-*) from the client's opening message.
-serveStdio(() => createServer({ auth, accountSlug: authMode.slug }, { families }));
+const build = () => createServer({ auth, accountSlug: authMode.slug }, { families });
+// serveStdio calls its factory only when the first client message arrives, and reports a
+// throw from it as a bare "Internal server error" on every request. Building one server
+// here makes a tool schema the strict-params check refuses stop startup with its message.
+let prebuilt: ReturnType<typeof build> | undefined;
+try {
+  prebuilt = build();
+} catch (error) {
+  fail(error);
+}
+serveStdio(() => {
+  const server = prebuilt ?? build();
+  prebuilt = undefined;
+  return server;
+});

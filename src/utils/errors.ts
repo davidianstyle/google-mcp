@@ -1,5 +1,6 @@
 import { ProtocolError } from "@modelcontextprotocol/server";
 import type { McpServer, CallToolResult } from "@modelcontextprotocol/server";
+import { isZeroParamObject, newStrictifyStats, strictifyInputSchema } from "./strict-params.js";
 
 /** Shape of the pieces of a GaxiosError we read. Duck-typed so tests don't need a real GaxiosError. */
 interface GaxiosLikeError {
@@ -152,23 +153,84 @@ export function wrapTool<T extends AnyToolCallback>(
 }
 
 /**
- * Single choke point: patches `server.registerTool` so every tool registered from
- * here on (across all services) has its handler wrapped with `wrapTool`,
- * without needing to touch each of the individual tool registrations.
+ * Single choke point: patches `server.registerTool` so every tool registered
+ * from here on (across all services) has its handler wrapped with `wrapTool`
+ * and, unless `strictParams` is false, its input schema made strict, without
+ * needing to touch each of the individual tool registrations.
  */
 export function installToolErrorHandling(
   server: McpServer,
-  opts: MapGoogleErrorOptions = {}
+  opts: MapGoogleErrorOptions & { strictParams?: boolean } = {}
 ): void {
+  const { strictParams = true, ...errorOpts } = opts;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const original = server.registerTool.bind(server) as (...args: any[]) => unknown;
+  const original = server.registerTool.bind(server) as (...args: any[]) => any;
+  const stats = newStrictifyStats();
   // `registerTool(name, config, cb)`: the callback is always the last argument.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (server as any).registerTool = (...args: any[]) => {
     const lastIndex = args.length - 1;
     if (typeof args[lastIndex] === "function") {
-      args[lastIndex] = wrapTool(args[lastIndex], opts);
+      args[lastIndex] = wrapTool(args[lastIndex], errorOpts);
+    }
+    // Strictness off: keep the SDK's own schema, which strips unknown keys.
+    if (!strictParams) return original(...args);
+    // Make the schema strict before the SDK sees it, so a refused schema
+    // never registers at all and the SDK validates `tools/call` arguments
+    // against the strict schema it was handed. `registered.update({
+    // paramsSchema })` would replace it wholesale with a loose one, so nothing
+    // here may call it.
+    const [name, config, ...rest] = args;
+    if (config && typeof config === "object" && config.inputSchema !== undefined) {
+      const inputSchema = strictifyInputSchema(name, config.inputSchema, stats);
+      return original(name, { ...config, inputSchema }, ...rest);
     }
     return original(...args);
   };
+}
+
+/**
+ * Startup check of each registered tool's TOP-LEVEL input schema only: it is
+ * either absent or an object with no properties (a no-arg tool, lenient on
+ * purpose), or an object that declares a catchall. A `never` catchall (what the
+ * choke point installs) is tallied as `strict`; any other catchall
+ * (`.passthrough()` / `looseObject` / `.catchall(x)`) is a deliberate opt-out,
+ * tallied as `passthrough`. A top-level object with no catchall fails the
+ * check, which catches a registration that bypassed the patched
+ * `server.registerTool` (e.g. one made through the SDK's own method). Nested objects are not inspected: a
+ * bypassing registration with a strict top level but a loose nested object
+ * passes. Throws, so a violation fails at startup, not per call.
+ */
+export function assertToolsStrict(server: McpServer): {
+  strict: number;
+  passthrough: number;
+  noArgs: number;
+} {
+  // `_registeredTools` is a private SDK field; fail clearly if an SDK upgrade moves it.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const tools = (server as any)._registeredTools as
+    Record<string, { inputSchema?: any }> | undefined;
+  if (tools === undefined || tools === null || typeof tools !== "object") {
+    throw new Error(
+      "strict-params: McpServer._registeredTools (private SDK internal) is missing; the installed " +
+        "@modelcontextprotocol/server no longer matches what assertToolsStrict expects"
+    );
+  }
+  let strict = 0;
+  let passthrough = 0;
+  let noArgs = 0;
+  const offenders: string[] = [];
+  for (const [name, tool] of Object.entries(tools)) {
+    const def = tool.inputSchema?._zod?.def;
+    if (tool.inputSchema === undefined || isZeroParamObject(def)) noArgs++;
+    else if (def?.type === "object" && def.catchall?._zod?.def?.type === "never") strict++;
+    else if (def?.type === "object" && def.catchall !== undefined) passthrough++;
+    else offenders.push(name);
+  }
+  if (offenders.length > 0) {
+    throw new Error(
+      `strict-params: tools registered without strict input schemas: ${offenders.join(", ")}`
+    );
+  }
+  return { strict, passthrough, noArgs };
 }
