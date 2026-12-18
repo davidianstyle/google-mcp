@@ -68,6 +68,11 @@ By default every family registers. `--families gmail,calendar` restricts the ser
 - `gmail_draft_email`, `gmail_send_email` and `gmail_reply_to_email` take an optional `from` (a bare address or `Name <addr>`) to send as one of the account's send-as aliases. It is matched case-insensitively against `users.settings.sendAs.list`; the alias's own display name from Gmail is used, and an unknown or pending-verification address fails with an error listing the valid aliases rather than silently sending as the default. Omitting `from` leaves behavior unchanged. On reply-all, the chosen alias is excluded from the recipients alongside the primary address.
 - **Scope:** `sendAs.list` works with the existing `gmail.modify` grant — **no additional scope is required.** Verified live 2026-09-09 against a token whose recorded scopes contain no `gmail.settings.basic`: the endpoint returned HTTP 200 and the full signature HTML. Google enforces this endpoint more loosely than its reference docs suggest, which document `gmail.settings.basic`. The insufficient-scope handling in this tool is kept as defensive cover in case that enforcement tightens; it is not a condition anyone is expected to hit today.
 
+### Calendar notes
+
+- `calendar_create_event` and `calendar_create_events` add the authenticated account as an accepted attendee when the event has attendees. This is on by default only on the account's own calendar (`primary` or its address); on a shared calendar, pass `includeSelf: true` to be included. `includeSelf: false` turns it off anywhere.
+- **Scope:** including the account reads its address from the primary calendar's `calendarList` entry, which `calendar.events` alone does not grant. With only that scope, a create that includes the account fails with nothing created; pass `includeSelf: false`, or re-consent with full calendar access.
+
 ### Meet notes
 
 - `meet_create_link` creates a **standalone Meet space** via the Meet REST API v2 (`spaces.create`) — nothing is placed on the calendar. For a titled, scheduled meeting use `calendar_create_event` (with `conferenceData`) or `calendar_add_meet_link`.

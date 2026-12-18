@@ -158,9 +158,163 @@ describe("calendar_create_event attendee forwarding", () => {
     const parsed = t.inputSchema.parse({
       calendarId: "primary", summary: "x", start: "2026-07-06T10:00:00Z", end: "2026-07-06T11:00:00Z",
       attendees: [{ email: "b@example.com", optional: true, responseStatus: "accepted", comment: "c", self: true }],
+      includeSelf: false,
     });
     await t.handler(parsed);
     expect(insert.mock.calls[0][0].requestBody.attendees).toEqual([{ email: "b@example.com", optional: true }]);
+  });
+});
+
+describe("create tools include the authenticated account as an accepted attendee", () => {
+  const ME = "me@example.com";
+  const GROUP = "c_abc123@group.calendar.google.com";
+  const setup = (listGet = vi.fn().mockResolvedValue({ data: { id: ME } })) => {
+    const insert = vi.fn().mockImplementation(async ({ requestBody }) => ({ data: { id: "evt1", ...requestBody } }));
+    vi.spyOn(google, "calendar").mockReturnValue({
+      events: { insert },
+      calendars: { get: vi.fn().mockResolvedValue({ data: { timeZone: "UTC" } }) },
+      calendarList: { get: listGet },
+    } as never);
+    return { insert, listGet, tools: captureTools() };
+  };
+  const createOne = async (tools: Map<string, CapturedTool>, input: Record<string, unknown>) => {
+    const t = tools.get("calendar_create_event")!;
+    return t.handler(t.inputSchema.parse({
+      calendarId: "primary", summary: "x", start: "2026-07-06T10:00:00Z", end: "2026-07-06T11:00:00Z", ...input,
+    }));
+  };
+  const sent = (insert: ReturnType<typeof vi.fn>, i = 0) => insert.mock.calls[i][0].requestBody.attendees;
+
+  it("create_event adds self as accepted by default", async () => {
+    const { insert, listGet, tools } = setup();
+    await createOne(tools, { attendees: [{ email: "guest@example.com" }] });
+    expect(listGet).toHaveBeenCalledWith({ calendarId: "primary", fields: "id" });
+    expect(sent(insert)).toEqual([
+      { email: ME, responseStatus: "accepted" },
+      { email: "guest@example.com" },
+    ]);
+  });
+
+  it("create_event does not add self on a shared calendar by default", async () => {
+    const { insert, tools } = setup();
+    await createOne(tools, { calendarId: GROUP, attendees: [{ email: "guest@example.com" }] });
+    expect(insert.mock.calls[0][0].calendarId).toBe(GROUP);
+    expect(sent(insert)).toEqual([{ email: "guest@example.com" }]);
+  });
+
+  it("create_event adds self on a shared calendar with includeSelf: true", async () => {
+    const { insert, tools } = setup();
+    await createOne(tools, { calendarId: GROUP, attendees: [{ email: "guest@example.com" }], includeSelf: true });
+    expect(sent(insert)).toEqual([{ email: ME, responseStatus: "accepted" }, { email: "guest@example.com" }]);
+  });
+
+  it("create_event adds self by default when the calendar id is the account's address (any case)", async () => {
+    const { insert, tools } = setup();
+    await createOne(tools, { calendarId: "Me@Example.com", attendees: [{ email: "guest@example.com" }] });
+    expect(sent(insert)).toContainEqual({ email: ME, responseStatus: "accepted" });
+  });
+
+  it("creates a shared-calendar event without self when the lookup fails and includeSelf is unset", async () => {
+    const { insert, tools } = setup(vi.fn().mockRejectedValue(new Error("Insufficient Permission")));
+    await createOne(tools, { calendarId: GROUP, attendees: [{ email: "guest@example.com" }] });
+    expect(sent(insert)).toEqual([{ email: "guest@example.com" }]);
+  });
+
+  it("includeSelf: false leaves the attendee list exactly as given", async () => {
+    const { insert, listGet, tools } = setup();
+    await createOne(tools, { attendees: [{ email: "guest@example.com" }], includeSelf: false });
+    expect(sent(insert)).toEqual([{ email: "guest@example.com" }]);
+    expect(listGet).not.toHaveBeenCalled();
+  });
+
+  it("does not duplicate self already listed (case-insensitive) and marks it accepted", async () => {
+    const { insert, tools } = setup();
+    await createOne(tools, { attendees: [{ email: "guest@example.com" }, { email: "ME@Example.com", displayName: "Me" }] });
+    expect(sent(insert)).toEqual([
+      { email: "guest@example.com" },
+      { email: "ME@Example.com", displayName: "Me", responseStatus: "accepted" },
+    ]);
+  });
+
+  it("leaves events with no attendees unchanged and skips the lookup", async () => {
+    const { insert, listGet, tools } = setup();
+    await createOne(tools, {});
+    await createOne(tools, { attendees: [] });
+    expect(sent(insert, 0)).toBeUndefined();
+    expect(sent(insert, 1)).toEqual([]);
+    expect(listGet).not.toHaveBeenCalled();
+  });
+
+  it("leaves self-only event types unchanged", async () => {
+    const { insert, listGet, tools } = setup();
+    for (const eventType of ["outOfOffice", "workingLocation", "focusTime"]) {
+      await createOne(tools, { eventType, attendees: [{ email: "guest@example.com" }] });
+    }
+    for (let i = 0; i < 3; i++) expect(sent(insert, i)).toEqual([{ email: "guest@example.com" }]);
+    expect(listGet).not.toHaveBeenCalled();
+  });
+
+  it("looks the address up once per server instance", async () => {
+    const { listGet, tools } = setup();
+    await createOne(tools, { attendees: [{ email: "a@example.com" }] });
+    await createOne(tools, { attendees: [{ email: "b@example.com" }] });
+    expect(listGet).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails the create without inserting when the lookup fails, and retries next call", async () => {
+    const listGet = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error("Insufficient Permission"), { code: 403 }))
+      .mockResolvedValue({ data: { id: ME } });
+    const { insert, tools } = setup(listGet);
+    await expect(createOne(tools, { attendees: [{ email: "guest@example.com" }] })).rejects.toThrow(/No event was created/);
+    expect(insert).not.toHaveBeenCalled();
+    await createOne(tools, { attendees: [{ email: "guest@example.com" }] });
+    expect(sent(insert)).toContainEqual({ email: ME, responseStatus: "accepted" });
+  });
+
+  it("fails when the primary calendar id is not an address", async () => {
+    const { insert, tools } = setup(vi.fn().mockResolvedValue({ data: {} }));
+    await expect(createOne(tools, { attendees: [{ email: "guest@example.com" }] })).rejects.toThrow(/No event was created/);
+    expect(insert).not.toHaveBeenCalled();
+  });
+
+  describe("create_events (batch)", () => {
+    const createMany = async (tools: Map<string, CapturedTool>, input: Record<string, unknown>) => {
+      const t = tools.get("calendar_create_events")!;
+      return t.handler(t.inputSchema.parse({ calendarId: "primary", ...input }));
+    };
+    const evt = (attendees?: { email: string }[]) => ({
+      summary: "x", start: "2026-07-06T10:00:00Z", end: "2026-07-06T11:00:00Z", ...(attendees ? { attendees } : {}),
+    });
+
+    it("adds self as accepted to events with attendees, leaves others unchanged", async () => {
+      const { insert, listGet, tools } = setup();
+      await createMany(tools, { events: [evt([{ email: "guest@example.com" }]), evt()] });
+      expect(listGet).toHaveBeenCalledTimes(1);
+      expect(sent(insert, 0)).toEqual([{ email: ME, responseStatus: "accepted" }, { email: "guest@example.com" }]);
+      expect(sent(insert, 1)).toBeUndefined();
+    });
+
+    it("on a shared calendar adds self only with includeSelf: true", async () => {
+      const { insert, tools } = setup();
+      await createMany(tools, { calendarId: GROUP, events: [evt([{ email: "guest@example.com" }])] });
+      await createMany(tools, { calendarId: GROUP, events: [evt([{ email: "guest@example.com" }])], includeSelf: true });
+      expect(sent(insert, 0)).toEqual([{ email: "guest@example.com" }]);
+      expect(sent(insert, 1)).toEqual([{ email: ME, responseStatus: "accepted" }, { email: "guest@example.com" }]);
+    });
+
+    it("includeSelf: false leaves attendees as given", async () => {
+      const { insert, listGet, tools } = setup();
+      await createMany(tools, { events: [evt([{ email: "guest@example.com" }])], includeSelf: false });
+      expect(sent(insert)).toEqual([{ email: "guest@example.com" }]);
+      expect(listGet).not.toHaveBeenCalled();
+    });
+
+    it("creates nothing when the lookup fails", async () => {
+      const { insert, tools } = setup(vi.fn().mockRejectedValue(new Error("boom")));
+      await expect(createMany(tools, { events: [evt([{ email: "guest@example.com" }])] })).rejects.toThrow(/No event was created/);
+      expect(insert).not.toHaveBeenCalled();
+    });
   });
 });
 
