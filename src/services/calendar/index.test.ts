@@ -195,11 +195,29 @@ describe("create tools include the authenticated account as an accepted attendee
     ]);
   });
 
-  it("create_event adds self on a group calendar too", async () => {
+  it("create_event does not add self on a shared calendar by default", async () => {
     const { insert, tools } = setup();
     await createOne(tools, { calendarId: GROUP, attendees: [{ email: "guest@example.com" }] });
     expect(insert.mock.calls[0][0].calendarId).toBe(GROUP);
+    expect(sent(insert)).toEqual([{ email: "guest@example.com" }]);
+  });
+
+  it("create_event adds self on a shared calendar with includeSelf: true", async () => {
+    const { insert, tools } = setup();
+    await createOne(tools, { calendarId: GROUP, attendees: [{ email: "guest@example.com" }], includeSelf: true });
+    expect(sent(insert)).toEqual([{ email: ME, responseStatus: "accepted" }, { email: "guest@example.com" }]);
+  });
+
+  it("create_event adds self by default when the calendar id is the account's address (any case)", async () => {
+    const { insert, tools } = setup();
+    await createOne(tools, { calendarId: "Me@Example.com", attendees: [{ email: "guest@example.com" }] });
     expect(sent(insert)).toContainEqual({ email: ME, responseStatus: "accepted" });
+  });
+
+  it("creates a shared-calendar event without self when the lookup fails and includeSelf is unset", async () => {
+    const { insert, tools } = setup(vi.fn().mockRejectedValue(new Error("Insufficient Permission")));
+    await createOne(tools, { calendarId: GROUP, attendees: [{ email: "guest@example.com" }] });
+    expect(sent(insert)).toEqual([{ email: "guest@example.com" }]);
   });
 
   it("includeSelf: false leaves the attendee list exactly as given", async () => {
@@ -271,10 +289,18 @@ describe("create tools include the authenticated account as an accepted attendee
 
     it("adds self as accepted to events with attendees, leaves others unchanged", async () => {
       const { insert, listGet, tools } = setup();
-      await createMany(tools, { calendarId: GROUP, events: [evt([{ email: "guest@example.com" }]), evt()] });
+      await createMany(tools, { events: [evt([{ email: "guest@example.com" }]), evt()] });
       expect(listGet).toHaveBeenCalledTimes(1);
       expect(sent(insert, 0)).toEqual([{ email: ME, responseStatus: "accepted" }, { email: "guest@example.com" }]);
       expect(sent(insert, 1)).toBeUndefined();
+    });
+
+    it("on a shared calendar adds self only with includeSelf: true", async () => {
+      const { insert, tools } = setup();
+      await createMany(tools, { calendarId: GROUP, events: [evt([{ email: "guest@example.com" }])] });
+      await createMany(tools, { calendarId: GROUP, events: [evt([{ email: "guest@example.com" }])], includeSelf: true });
+      expect(sent(insert, 0)).toEqual([{ email: "guest@example.com" }]);
+      expect(sent(insert, 1)).toEqual([{ email: ME, responseStatus: "accepted" }, { email: "guest@example.com" }]);
     });
 
     it("includeSelf: false leaves attendees as given", async () => {

@@ -88,9 +88,9 @@ export function toWritableAttendees(
 // Event types Google restricts to the calendar owner alone; never add attendees.
 const SELF_ONLY_EVENT_TYPES = new Set(["outOfOffice", "workingLocation", "focusTime"]);
 
-// Google does not list the creating account as a guest (whether it or a shared
-// calendar is the organizer), so it gets no RSVP and other guests don't see it. Ensure the account
-// is an accepted attendee (matched case-insensitively, never duplicated).
+// Google does not list the creating account as a guest, so it gets no RSVP and
+// other guests don't see it. Ensure the account is an accepted attendee
+// (matched case-insensitively, never duplicated).
 // An empty or absent list is returned unchanged.
 export function withSelfAttendee(
   attendees: calendar_v3.Schema$EventAttendee[] | undefined,
@@ -108,9 +108,8 @@ export function withSelfAttendee(
 const includeSelfSchema = z
   .boolean()
   .optional()
-  .default(true)
   .describe(
-    "Add the authenticated account as an accepted attendee whenever the event has attendees (default true). Set false only when creating a meeting on someone else's behalf."
+    "Add the authenticated account as an accepted attendee when the event has attendees. Defaults to true on the account's own calendar ('primary' or its address) and false on any other calendar. Set false when creating a meeting on someone else's behalf; set true to be included on a shared calendar."
   );
 
 const remindersSchema = z.object({
@@ -343,27 +342,6 @@ async function getCalendarTimeZone(
   return timeZone;
 }
 
-// Caches the authenticated user's own primary-calendar email for the
-// lifetime of the process. calendar_respond_to_event only needs this as a
-// fallback (an event where the user isn't flagged `self` on any attendee),
-// and the answer can't change mid-process, so one calendarList.get call
-// covers every subsequent respond call. Caches a failed/ungranted lookup too
-// (as undefined) rather than re-attempting a doomed call every time.
-let cachedPrimaryEmail: string | undefined;
-let primaryEmailFetched = false;
-async function getPrimaryEmail(cal: calendar_v3.Calendar): Promise<string | undefined> {
-  if (primaryEmailFetched) return cachedPrimaryEmail;
-  try {
-    const primary = await cal.calendarList.get({ calendarId: "primary" });
-    cachedPrimaryEmail = primary.data.id?.toLowerCase() || undefined;
-  } catch {
-    // calendarList scope not granted; cache the miss so we don't retry every call.
-    cachedPrimaryEmail = undefined;
-  }
-  primaryEmailFetched = true;
-  return cachedPrimaryEmail;
-}
-
 // A patch that sets attendees replaces the whole list, so a tool that writes
 // attendees sends every entry as of its last read; an RSVP made after that
 // read would be overwritten with its stale value. patchIfUnchanged makes such
@@ -415,26 +393,45 @@ const ALL_DAY_END_NOTE =
 export function registerCalendarTools(server: McpServer, ctx: ServiceContext): void {
   const api = google.calendar({ version: "v3", auth: ctx.auth });
 
-  // The authenticated account's address, read from its primary calendar entry
-  // (whose id is the account email). Cached per server instance; a failed
-  // lookup is not cached, and it fails the create rather than silently
-  // creating the event without the account.
-  let ownEmail: Promise<string> | undefined;
-  const requireOwnEmail = (): Promise<string> => {
-    ownEmail ??= api.calendarList
+  // The authenticated account's address (lowercased), read from its primary
+  // calendar entry, whose id is the account email. Cached per server instance
+  // once found; a failed lookup resolves undefined and is retried next call.
+  let primaryEmail: Promise<string | undefined> | undefined;
+  const getPrimaryEmail = (): Promise<string | undefined> => {
+    primaryEmail ??= api.calendarList
       .get({ calendarId: "primary", fields: "id" })
       .then((res) => {
-        const id = res.data.id;
-        if (!id || !id.includes("@")) throw new Error(`primary calendar id is ${JSON.stringify(id)}`);
+        const id = res.data.id?.toLowerCase();
+        if (!id?.includes("@")) throw new Error("primary calendar id is not an address");
         return id;
       })
-      .catch((err: unknown) => {
-        ownEmail = undefined;
-        throw new Error(
-          `Cannot add you as an attendee: failed to look up the authenticated account's email (${mapGoogleError(err)}). No event was created. Pass includeSelf: false to create it without you.`
-        );
+      .catch(() => {
+        primaryEmail = undefined;
+        return undefined;
       });
-    return ownEmail;
+    return primaryEmail;
+  };
+
+  // The address to add as an accepted attendee, or undefined to leave the
+  // attendee list as given. includeSelf defaults to on only for the account's
+  // own calendar; on a shared calendar the calendar is the organizer, and
+  // adding the account would also copy the event onto its own calendar.
+  const selfToInclude = async (
+    calendarId: string,
+    includeSelf: boolean | undefined
+  ): Promise<string | undefined> => {
+    if (includeSelf === false) return undefined;
+    if (includeSelf === undefined && calendarId !== "primary") {
+      const own = await getPrimaryEmail();
+      return own && calendarId.toLowerCase() === own ? own : undefined;
+    }
+    const own = await getPrimaryEmail();
+    if (!own) {
+      throw new Error(
+        "Cannot add you as an attendee: failed to look up the authenticated account's email (this needs calendar read access, not only calendar.events). No event was created. Pass includeSelf: false to create it without you."
+      );
+    }
+    return own;
   };
 
   server.registerTool(
@@ -567,12 +564,9 @@ export function registerCalendarTools(server: McpServer, ctx: ServiceContext): v
     async (opts) => {
       const cal = api;
       let attendees = toWritableAttendees(opts.attendees);
-      if (
-        opts.includeSelf &&
-        attendees?.length &&
-        !SELF_ONLY_EVENT_TYPES.has(opts.eventType ?? "default")
-      ) {
-        attendees = withSelfAttendee(attendees, await requireOwnEmail());
+      if (attendees?.length && !SELF_ONLY_EVENT_TYPES.has(opts.eventType ?? "default")) {
+        const self = await selfToInclude(opts.calendarId, opts.includeSelf);
+        if (self) attendees = withSelfAttendee(attendees, self);
       }
       const isAllDay = !opts.start.includes("T");
       let timeZone = opts.timeZone;
@@ -641,8 +635,9 @@ export function registerCalendarTools(server: McpServer, ctx: ServiceContext): v
     async ({ calendarId, events, includeSelf }) => {
       const cal = api;
       // Resolved before any insert so a failed lookup creates nothing.
-      const selfEmail =
-        includeSelf && events.some((e) => e.attendees?.length) ? await requireOwnEmail() : undefined;
+      const selfEmail = events.some((e) => e.attendees?.length)
+        ? await selfToInclude(calendarId, includeSelf)
+        : undefined;
       const settled = await Promise.allSettled(
         events.map(async (evt) => {
           const isAllDay = !evt.start.includes("T");
@@ -924,7 +919,7 @@ export function registerCalendarTools(server: McpServer, ctx: ServiceContext): v
         const attendees = existing.data.attendees || [];
         let me = attendees.find((a) => a.self);
         if (!me) {
-          const myEmail = await getPrimaryEmail(cal);
+          const myEmail = await getPrimaryEmail();
           if (myEmail) {
             me = attendees.find((a) => a.email?.toLowerCase() === myEmail);
           }
